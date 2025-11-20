@@ -57,6 +57,125 @@ export default function CheckoutModal ({ onClose, userId }) {
     }
   }
 
+  const processMidtransQrisPayment = async () => {
+    try {
+      const response = await fetch('http://localhost:5000/api/create-transaction', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          order_id: `ORDER-${Date.now()}`,
+          gross_amount: getTotalPrice(),
+          customer_details: {
+            userId: userId || 'anonymous'
+          },
+          item_details: cart.items.map((item) => ({
+            id: item.id,
+            price: item.harga,
+            quantity: item.quantity,
+            name: item.nama
+          }))
+        })
+      })
+
+      if (!response.ok) {
+        throw new Error('Failed to create Midtrans transaction')
+      }
+
+      const data = await response.json()
+
+      if (window.snap && data.snap_token) {
+        window.snap.pay(data.snap_token, {
+          onSuccess: (result) => {
+            console.log('Midtrans success:', result)
+          },
+          onPending: (result) => {
+            console.log('Midtrans pending:', result)
+          },
+          onError: (error) => {
+            console.error('Midtrans error:', error)
+          },
+          onClose: () => {
+            console.log('Midtrans popup closed')
+          }
+        })
+      }
+
+      return true
+    } catch (error) {
+      console.error('QRIS / Midtrans error:', error)
+      setError('Gagal memulai pembayaran QRIS. Silakan coba lagi.')
+      return false
+    }
+  }
+
+  const finalizeTransaction = async () => {
+    // 1. Update stok produk
+    const updatePromises = cart.items.map(async (item) => {
+      const productRef = doc(db, 'products', item.id)
+      await updateDoc(productRef, {
+        stok: increment(-item.quantity)
+      })
+    })
+
+    await Promise.all(updatePromises)
+
+    // Simpan transaksi ke collection 'sales' untuk konsistensi dengan Dashboard
+    await addDoc(collection(db, 'sales'), {
+      userId,
+      items: cart.items.map(item => ({
+        productId: item.id,
+        nama: item.nama,
+        harga: item.harga,
+        quantity: item.quantity,
+        subtotal: item.harga * item.quantity
+      })),
+      price: getTotalPrice(), // Field name konsisten dengan Dashboard
+      totalAmount: getTotalPrice(), // Field name konsisten dengan TodayRevenue
+      totalItems: getTotalItems(),
+      paymentMethod,
+      timestamp: serverTimestamp(), // Field name konsisten dengan filter
+      createdAt: serverTimestamp(),
+      status: 'completed'
+    })
+
+    // Juga simpan ke collection 'transactions' untuk TodayRevenue
+    await addDoc(collection(db, 'transactions'), {
+      userId,
+      items: cart.items.map(item => ({
+        productId: item.id,
+        nama: item.nama,
+        harga: item.harga,
+        quantity: item.quantity,
+        subtotal: item.harga * item.quantity
+      })),
+      totalAmount: getTotalPrice(),
+      totalItems: getTotalItems(),
+      paymentMethod,
+      timestamp: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      status: 'completed'
+    })
+
+    // Update store statistics
+    if (userId) {
+      await storeStatsService.updateStoreStats(userId, {
+        totalAmount: getTotalPrice(),
+        price: getTotalPrice()
+      })
+    }
+
+    // Check stock levels and send notifications
+    await checkStockLevelsAndNotify(cart.items)
+
+    // Send transaction success notification
+    notifyTransactionSuccess(getTotalPrice(), paymentMethod, () => {
+      // Navigate to statistics or transaction history
+      console.log('View transaction details')
+    })
+  }
+
   const handleCheckout = async () => {
     setLoading(true)
     setError('')
@@ -71,74 +190,16 @@ export default function CheckoutModal ({ onClose, userId }) {
       }
       setTransactionData(currentTransactionData)
 
-      // Simulate processing delay for QRIS (more realistic)
       if (paymentMethod === 'qris') {
-        await new Promise(resolve => setTimeout(resolve, 1000)) //  delay
-      }
-      // 1. Update stok produk
-      const updatePromises = cart.items.map(async (item) => {
-        const productRef = doc(db, 'products', item.id)
-        await updateDoc(productRef, {
-          stok: increment(-item.quantity)
-        })
-      })
-
-      await Promise.all(updatePromises)
-
-      // Simpan transaksi ke collection 'sales' untuk konsistensi dengan Dashboard
-      await addDoc(collection(db, 'sales'), {
-        userId,
-        items: cart.items.map(item => ({
-          productId: item.id,
-          nama: item.nama,
-          harga: item.harga,
-          quantity: item.quantity,
-          subtotal: item.harga * item.quantity
-        })),
-        price: getTotalPrice(), // Field name konsisten dengan Dashboard
-        totalAmount: getTotalPrice(), // Field name konsisten dengan TodayRevenue
-        totalItems: getTotalItems(),
-        paymentMethod,
-        timestamp: serverTimestamp(), // Field name konsisten dengan filter
-        createdAt: serverTimestamp(),
-        status: 'completed'
-      })
-
-      // Juga simpan ke collection 'transactions' untuk TodayRevenue
-      await addDoc(collection(db, 'transactions'), {
-        userId,
-        items: cart.items.map(item => ({
-          productId: item.id,
-          nama: item.nama,
-          harga: item.harga,
-          quantity: item.quantity,
-          subtotal: item.harga * item.quantity
-        })),
-        totalAmount: getTotalPrice(),
-        totalItems: getTotalItems(),
-        paymentMethod,
-        timestamp: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        status: 'completed'
-      })
-
-      // Update store statistics
-      if (userId) {
-        await storeStatsService.updateStoreStats(userId, {
-          totalAmount: getTotalPrice(),
-          price: getTotalPrice()
-        })
+        const ok = await processMidtransQrisPayment()
+        if (!ok) {
+          setLoading(false)
+          return
+        }
       }
 
-      // Check stock levels and send notifications
-      await checkStockLevelsAndNotify(cart.items)
-      
-      // Send transaction success notification
-      notifyTransactionSuccess(getTotalPrice(), paymentMethod, () => {
-        // Navigate to statistics or transaction history
-        console.log('View transaction details')
-      })
-      
+      await finalizeTransaction()
+
       // Clear cart dan show success
       clearCart()
       setSuccess(true)

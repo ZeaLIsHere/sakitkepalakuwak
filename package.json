@@ -39,5 +39,10 @@
     "vite": "^7.2.2",
     "vite-plugin-pwa": "^0.16.7",
     "vitest": "^3.2.4"
-  }
+  },
+  "description": "Aplikasi kasir pintar berbasis web untuk pengusaha ultra-mikro dengan fitur AI analytics dan manajemen toko terintegrasi.",
+  "main": "eslint.config.js",
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
 }
